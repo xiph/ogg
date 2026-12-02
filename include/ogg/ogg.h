@@ -23,8 +23,47 @@ extern "C" {
 #include <stddef.h>
 #include <ogg/os_types.h>
 
+/* Optional bounds annotations for Clang's -fbounds-safety.
+
+   The macros expand to attributes only when both:
+     - the compiler is building with -fbounds-safety
+       (__has_feature(bounds_safety)), and
+     - OGG_ENABLE_BOUNDS_SAFETY_ANNOTATIONS is defined.
+   Otherwise they expand to nothing, so the ABI and ordinary builds
+   are unchanged.
+
+   The libogg sources define that macro when they are themselves
+   compiled with the flag, so a bounds-checked build of the library
+   still sees the annotations.  Applications that include this
+   header keep the historical types unless they opt in; a
+   -fbounds-safety build of a consumer (for example libvorbis) is
+   therefore unaffected.
+
+   When the annotations are enabled, assign a counted pointer and
+   the field that holds its count together.  The pointers returned
+   by oggpack_get_buffer() and oggpackB_get_buffer() are
+   unsafe-indexable; callers that need to index the result should
+   forge a bound from oggpack_bytes().
+*/
+#if defined(__has_feature)
+#  if __has_feature(bounds_safety) && defined(OGG_ENABLE_BOUNDS_SAFETY_ANNOTATIONS)
+#    define OGG_BOUNDS_SAFETY 1
+#  endif
+#endif
+#ifdef OGG_BOUNDS_SAFETY
+#  define OGG_COUNTED_BY(n) __attribute__((__counted_by__(n)))
+#  define OGG_COUNTED_BY_OR_NULL(n) __attribute__((__counted_by_or_null__(n)))
+#  define OGG_SIZED_BY(n) __attribute__((__sized_by__(n)))
+#  define OGG_UNSAFE_INDEXABLE __attribute__((__unsafe_indexable__))
+#else
+#  define OGG_COUNTED_BY(n)
+#  define OGG_COUNTED_BY_OR_NULL(n)
+#  define OGG_SIZED_BY(n)
+#  define OGG_UNSAFE_INDEXABLE
+#endif
+
 typedef struct {
-  void *iov_base;
+  void *OGG_SIZED_BY(iov_len) iov_base;
   size_t iov_len;
 } ogg_iovec_t;
 
@@ -32,17 +71,17 @@ typedef struct {
   long endbyte;
   int  endbit;
 
-  unsigned char *buffer;
-  unsigned char *ptr;
+  unsigned char *OGG_COUNTED_BY(storage) buffer;
+  unsigned char *OGG_UNSAFE_INDEXABLE ptr; /* cursor; accesses use buffer */
   long storage;
 } oggpack_buffer;
 
 /* ogg_page is used to encapsulate the data in one Ogg bitstream page *****/
 
 typedef struct {
-  unsigned char *header;
+  unsigned char *OGG_COUNTED_BY(header_len) header;
   long header_len;
-  unsigned char *body;
+  unsigned char *OGG_COUNTED_BY(body_len) body;
   long body_len;
 } ogg_page;
 
@@ -50,14 +89,14 @@ typedef struct {
    Ogg bitstream **********************************************************/
 
 typedef struct {
-  unsigned char   *body_data;    /* bytes from packet bodies */
+  unsigned char   *OGG_COUNTED_BY(body_storage) body_data; /* bytes from packet bodies */
   long    body_storage;          /* storage elements allocated */
   long    body_fill;             /* elements stored; fill mark */
   long    body_returned;         /* elements of fill returned */
 
 
-  int     *lacing_vals;      /* The values that will go to the segment table */
-  ogg_int64_t *granule_vals; /* granulepos values for headers. Not compact
+  int     *OGG_COUNTED_BY(lacing_storage) lacing_vals; /* The values that will go to the segment table */
+  ogg_int64_t *OGG_COUNTED_BY(lacing_storage) granule_vals; /* granulepos values for headers. Not compact
                                 this way, but it is simple coupled to the
                                 lacing fifo */
   long    lacing_storage;
@@ -87,7 +126,7 @@ typedef struct {
    to a single raw Ogg/Vorbis packet *************************************/
 
 typedef struct {
-  unsigned char *packet;
+  unsigned char *OGG_COUNTED_BY(bytes) packet;
   long  bytes;
   long  b_o_s;
   long  e_o_s;
@@ -102,7 +141,7 @@ typedef struct {
 } ogg_packet;
 
 typedef struct {
-  unsigned char *data;
+  unsigned char *OGG_COUNTED_BY(storage) data;
   int storage;
   int fill;
   int returned;
@@ -118,10 +157,14 @@ extern void  oggpack_writeinit(oggpack_buffer *b);
 extern int   oggpack_writecheck(oggpack_buffer *b);
 extern void  oggpack_writetrunc(oggpack_buffer *b,long bits);
 extern void  oggpack_writealign(oggpack_buffer *b);
-extern void  oggpack_writecopy(oggpack_buffer *b,void *source,long bits);
+extern void  oggpack_writecopy(oggpack_buffer *b,
+                               void *OGG_SIZED_BY((bits+7)/8) source,
+                               long bits);
 extern void  oggpack_reset(oggpack_buffer *b);
 extern void  oggpack_writeclear(oggpack_buffer *b);
-extern void  oggpack_readinit(oggpack_buffer *b,unsigned char *buf,int bytes);
+extern void  oggpack_readinit(oggpack_buffer *b,
+                               unsigned char *OGG_COUNTED_BY(bytes) buf,
+                               int bytes);
 extern void  oggpack_write(oggpack_buffer *b,unsigned long value,int bits);
 extern long  oggpack_look(oggpack_buffer *b,int bits);
 extern long  oggpack_look1(oggpack_buffer *b);
@@ -131,16 +174,21 @@ extern long  oggpack_read(oggpack_buffer *b,int bits);
 extern long  oggpack_read1(oggpack_buffer *b);
 extern long  oggpack_bytes(oggpack_buffer *b);
 extern long  oggpack_bits(oggpack_buffer *b);
-extern unsigned char *oggpack_get_buffer(oggpack_buffer *b);
+/* Result is unsafe-indexable when annotations are on; see above. */
+extern unsigned char *OGG_UNSAFE_INDEXABLE oggpack_get_buffer(oggpack_buffer *b);
 
 extern void  oggpackB_writeinit(oggpack_buffer *b);
 extern int   oggpackB_writecheck(oggpack_buffer *b);
 extern void  oggpackB_writetrunc(oggpack_buffer *b,long bits);
 extern void  oggpackB_writealign(oggpack_buffer *b);
-extern void  oggpackB_writecopy(oggpack_buffer *b,void *source,long bits);
+extern void  oggpackB_writecopy(oggpack_buffer *b,
+                                void *OGG_SIZED_BY((bits+7)/8) source,
+                                long bits);
 extern void  oggpackB_reset(oggpack_buffer *b);
 extern void  oggpackB_writeclear(oggpack_buffer *b);
-extern void  oggpackB_readinit(oggpack_buffer *b,unsigned char *buf,int bytes);
+extern void  oggpackB_readinit(oggpack_buffer *b,
+                                unsigned char *OGG_COUNTED_BY(bytes) buf,
+                                int bytes);
 extern void  oggpackB_write(oggpack_buffer *b,unsigned long value,int bits);
 extern long  oggpackB_look(oggpack_buffer *b,int bits);
 extern long  oggpackB_look1(oggpack_buffer *b);
@@ -150,12 +198,14 @@ extern long  oggpackB_read(oggpack_buffer *b,int bits);
 extern long  oggpackB_read1(oggpack_buffer *b);
 extern long  oggpackB_bytes(oggpack_buffer *b);
 extern long  oggpackB_bits(oggpack_buffer *b);
-extern unsigned char *oggpackB_get_buffer(oggpack_buffer *b);
+/* Result is unsafe-indexable when annotations are on; see above. */
+extern unsigned char *OGG_UNSAFE_INDEXABLE oggpackB_get_buffer(oggpack_buffer *b);
 
 /* Ogg BITSTREAM PRIMITIVES: encoding **************************/
 
 extern int      ogg_stream_packetin(ogg_stream_state *os, ogg_packet *op);
-extern int      ogg_stream_iovecin(ogg_stream_state *os, ogg_iovec_t *iov,
+extern int      ogg_stream_iovecin(ogg_stream_state *os,
+                                   ogg_iovec_t *OGG_COUNTED_BY_OR_NULL(count) iov,
                                    int count, long e_o_s, ogg_int64_t granulepos);
 extern int      ogg_stream_pageout(ogg_stream_state *os, ogg_page *og);
 extern int      ogg_stream_pageout_fill(ogg_stream_state *os, ogg_page *og, int nfill);
@@ -170,7 +220,7 @@ extern int      ogg_sync_reset(ogg_sync_state *oy);
 extern int      ogg_sync_destroy(ogg_sync_state *oy);
 extern int      ogg_sync_check(ogg_sync_state *oy);
 
-extern char    *ogg_sync_buffer(ogg_sync_state *oy, long size);
+extern char    *OGG_COUNTED_BY_OR_NULL(size) ogg_sync_buffer(ogg_sync_state *oy, long size);
 extern int      ogg_sync_wrote(ogg_sync_state *oy, long bytes);
 extern long     ogg_sync_pageseek(ogg_sync_state *oy,ogg_page *og);
 extern int      ogg_sync_pageout(ogg_sync_state *oy, ogg_page *og);

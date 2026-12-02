@@ -26,6 +26,13 @@
 #include <stdlib.h>
 #include <limits.h>
 #include <string.h>
+#if defined(__has_feature)
+#  if __has_feature(bounds_safety)
+#    ifndef OGG_ENABLE_BOUNDS_SAFETY_ANNOTATIONS
+#      define OGG_ENABLE_BOUNDS_SAFETY_ANNOTATIONS 1
+#    endif
+#  endif
+#endif
 #include <ogg/ogg.h>
 
 /* A complete description of Ogg framing exists in docs/framing.html */
@@ -132,18 +139,30 @@ static void _ogg_crc_init(){
 
 int ogg_stream_init(ogg_stream_state *os,int serialno){
   if(os){
+    long body_storage=16*1024;
+    long lacing_storage=1024;
+    unsigned char *body_data;
+    int *lacing_vals;
+    ogg_int64_t *granule_vals;
+
     memset(os,0,sizeof(*os));
-    os->body_storage=16*1024;
-    os->lacing_storage=1024;
 
-    os->body_data=_ogg_malloc(os->body_storage*sizeof(*os->body_data));
-    os->lacing_vals=_ogg_malloc(os->lacing_storage*sizeof(*os->lacing_vals));
-    os->granule_vals=_ogg_malloc(os->lacing_storage*sizeof(*os->granule_vals));
+    body_data=_ogg_malloc(body_storage*sizeof(*body_data));
+    lacing_vals=_ogg_malloc(lacing_storage*sizeof(*lacing_vals));
+    granule_vals=_ogg_malloc(lacing_storage*sizeof(*granule_vals));
 
-    if(!os->body_data || !os->lacing_vals || !os->granule_vals){
-      ogg_stream_clear(os);
+    if(!body_data || !lacing_vals || !granule_vals){
+      _ogg_free(body_data);
+      _ogg_free(lacing_vals);
+      _ogg_free(granule_vals);
       return -1;
     }
+
+    os->body_data=body_data;
+    os->body_storage=body_storage;
+    os->lacing_vals=lacing_vals;
+    os->granule_vals=granule_vals;
+    os->lacing_storage=lacing_storage;
 
     os->serialno=serialno;
 
@@ -196,8 +215,8 @@ static int _os_body_expand(ogg_stream_state *os,long needed){
       ogg_stream_clear(os);
       return -1;
     }
-    os->body_storage=body_storage;
     os->body_data=ret;
+    os->body_storage=body_storage;
   }
   return 0;
 }
@@ -205,26 +224,32 @@ static int _os_body_expand(ogg_stream_state *os,long needed){
 static int _os_lacing_expand(ogg_stream_state *os,long needed){
   if(os->lacing_storage-needed<=os->lacing_fill){
     long lacing_storage;
-    void *ret;
+    void *lacing,*granule;
     if(os->lacing_storage>LONG_MAX-needed){
       ogg_stream_clear(os);
       return -1;
     }
     lacing_storage=os->lacing_storage+needed;
     if(lacing_storage<LONG_MAX-32)lacing_storage+=32;
-    ret=_ogg_realloc(os->lacing_vals,lacing_storage*sizeof(*os->lacing_vals));
-    if(!ret){
+    lacing=_ogg_realloc(os->lacing_vals,lacing_storage*sizeof(*os->lacing_vals));
+    if(!lacing){
       ogg_stream_clear(os);
       return -1;
     }
-    os->lacing_vals=ret;
-    ret=_ogg_realloc(os->granule_vals,lacing_storage*
-                     sizeof(*os->granule_vals));
-    if(!ret){
+    granule=_ogg_realloc(os->granule_vals,lacing_storage*
+                         sizeof(*os->granule_vals));
+    if(!granule){
+      /* lacing_vals was already reallocated; free the new block here */
+      _ogg_free(lacing);
+      _ogg_free(os->granule_vals);
+      os->lacing_vals=NULL;
+      os->granule_vals=NULL;
+      os->lacing_storage=0;
       ogg_stream_clear(os);
       return -1;
     }
-    os->granule_vals=ret;
+    os->lacing_vals=lacing;
+    os->granule_vals=granule;
     os->lacing_storage=lacing_storage;
   }
   return 0;
@@ -234,7 +259,11 @@ static int _os_lacing_expand(ogg_stream_state *os,long needed){
 /* Direct table CRC; note that this will be faster in the future if we
    perform the checksum simultaneously with other copies */
 
-static ogg_uint32_t _os_update_crc(ogg_uint32_t crc, unsigned char *buffer, int size){
+static ogg_uint32_t _os_update_crc(ogg_uint32_t crc,
+                                   unsigned char *OGG_COUNTED_BY(len) data,
+                                   int len){
+  unsigned char *buffer=data;
+  int size=len;
   while (size>=8){
     crc^=((ogg_uint32_t)buffer[0]<<24)|((ogg_uint32_t)buffer[1]<<16)|((ogg_uint32_t)buffer[2]<<8)|((ogg_uint32_t)buffer[3]);
 
@@ -273,7 +302,8 @@ void ogg_page_checksum_set(ogg_page *og){
 }
 
 /* submit data to the internal buffer of the framing engine */
-int ogg_stream_iovecin(ogg_stream_state *os, ogg_iovec_t *iov, int count,
+int ogg_stream_iovecin(ogg_stream_state *os,
+                       ogg_iovec_t *OGG_COUNTED_BY_OR_NULL(count) iov, int count,
                        long e_o_s, ogg_int64_t granulepos){
 
   long bytes = 0, lacing_vals;
@@ -557,7 +587,6 @@ int ogg_stream_eos(ogg_stream_state *os){
 /* initialize the struct to a known state */
 int ogg_sync_init(ogg_sync_state *oy){
   if(oy){
-    oy->storage = -1; /* used as a readiness flag */
     memset(oy,0,sizeof(*oy));
   }
   return(0);
@@ -585,7 +614,7 @@ int ogg_sync_check(ogg_sync_state *oy){
   return 0;
 }
 
-char *ogg_sync_buffer(ogg_sync_state *oy, long size){
+char *OGG_COUNTED_BY_OR_NULL(size) ogg_sync_buffer(ogg_sync_state *oy, long size){
   if(ogg_sync_check(oy)) return NULL;
 
   /* first, clear out any space that has been previously returned */
@@ -1055,7 +1084,8 @@ void checkpacket(ogg_packet *op,long len, int no, long pos){
     }
 }
 
-void check_page(unsigned char *data,const int *header,ogg_page *og){
+void check_page(unsigned char *OGG_UNSAFE_INDEXABLE data,
+                const int *OGG_UNSAFE_INDEXABLE header,ogg_page *og){
   long j;
   /* Test data */
   for(j=0;j<og->body_len;j++)
@@ -1113,20 +1143,24 @@ static int copy_page(ogg_page *og){
     return -1;
   memcpy(temp,og->header,og->header_len);
   og->header=temp;
+  og->header_len=og->header_len;
 
   temp=_ogg_malloc(og->body_len);
   if (!temp)
     return -1;
   memcpy(temp,og->body,og->body_len);
   og->body=temp;
+  og->body_len=og->body_len;
   return 0;
 }
 
 static void free_page(ogg_page *og){
   _ogg_free (og->header);
   og->header=NULL;
+  og->header_len=0;
   _ogg_free (og->body);
   og->body=NULL;
+  og->body_len=0;
 }
 
 void error(void){
@@ -1495,7 +1529,9 @@ int compare_packet(const ogg_packet *op1, const ogg_packet *op2){
   return(0);
 }
 
-void test_pack(const int *pl, const int **headers, int byteskip,
+/* pl is terminated by -1 and headers by NULL */
+void test_pack(const int *OGG_UNSAFE_INDEXABLE pl,
+               const int **OGG_UNSAFE_INDEXABLE headers, int byteskip,
                int pageskip, int packetskip){
   unsigned char *data=_ogg_malloc(1024*1024); /* for scripted test cases only */
   long inptr=0;

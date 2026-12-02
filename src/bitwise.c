@@ -20,6 +20,13 @@
 #include <string.h>
 #include <stdlib.h>
 #include <limits.h>
+#if defined(__has_feature)
+#  if __has_feature(bounds_safety)
+#    ifndef OGG_ENABLE_BOUNDS_SAFETY_ANNOTATIONS
+#      define OGG_ENABLE_BOUNDS_SAFETY_ANNOTATIONS 1
+#    endif
+#  endif
+#endif
 #include <ogg/ogg.h>
 
 #define BUFFER_INCREMENT 256
@@ -37,12 +44,15 @@ static const unsigned int mask8B[]=
 {0x00,0x80,0xc0,0xe0,0xf0,0xf8,0xfc,0xfe,0xff};
 
 void oggpack_writeinit(oggpack_buffer *b){
+  unsigned char *buffer;
   memset(b,0,sizeof(*b));
-  b->ptr=b->buffer=_ogg_malloc(BUFFER_INCREMENT);
-  if (!b->buffer)
+  buffer=_ogg_malloc(BUFFER_INCREMENT);
+  if (!buffer)
     return;
-  b->buffer[0]='\0';
+  b->buffer=buffer;
   b->storage=BUFFER_INCREMENT;
+  b->ptr=b->buffer;
+  b->buffer[0]='\0';
 }
 
 void oggpackB_writeinit(oggpack_buffer *b){
@@ -65,7 +75,7 @@ void oggpack_writetrunc(oggpack_buffer *b,long bits){
     b->ptr=b->buffer+bytes;
     b->endbit=bits;
     b->endbyte=bytes;
-    *b->ptr&=mask[bits];
+    b->buffer[bytes]&=mask[bits];
   }
 }
 
@@ -76,12 +86,13 @@ void oggpackB_writetrunc(oggpack_buffer *b,long bits){
     b->ptr=b->buffer+bytes;
     b->endbit=bits;
     b->endbyte=bytes;
-    *b->ptr&=mask8B[bits];
+    b->buffer[bytes]&=mask8B[bits];
   }
 }
 
 /* Takes only up to 32 bits. */
 void oggpack_write(oggpack_buffer *b,unsigned long value,int bits){
+  unsigned char *ptr;
   if(bits<0 || bits>32) goto err;
   if(b->endbyte>=b->storage-4){
     void *ret;
@@ -94,22 +105,23 @@ void oggpack_write(oggpack_buffer *b,unsigned long value,int bits){
     b->ptr=b->buffer+b->endbyte;
   }
 
+  ptr=b->buffer+b->endbyte;
   value&=mask[bits];
   bits+=b->endbit;
 
-  b->ptr[0]|=value<<b->endbit;
+  ptr[0]|=value<<b->endbit;
 
   if(bits>=8){
-    b->ptr[1]=(unsigned char)(value>>(8-b->endbit));
+    ptr[1]=(unsigned char)(value>>(8-b->endbit));
     if(bits>=16){
-      b->ptr[2]=(unsigned char)(value>>(16-b->endbit));
+      ptr[2]=(unsigned char)(value>>(16-b->endbit));
       if(bits>=24){
-        b->ptr[3]=(unsigned char)(value>>(24-b->endbit));
+        ptr[3]=(unsigned char)(value>>(24-b->endbit));
         if(bits>=32){
           if(b->endbit)
-            b->ptr[4]=(unsigned char)(value>>(32-b->endbit));
+            ptr[4]=(unsigned char)(value>>(32-b->endbit));
           else
-            b->ptr[4]=0;
+            ptr[4]=0;
         }
       }
     }
@@ -125,6 +137,7 @@ void oggpack_write(oggpack_buffer *b,unsigned long value,int bits){
 
 /* Takes only up to 32 bits. */
 void oggpackB_write(oggpack_buffer *b,unsigned long value,int bits){
+  unsigned char *ptr;
   if(bits<0 || bits>32) goto err;
   if(b->endbyte>=b->storage-4){
     void *ret;
@@ -137,22 +150,23 @@ void oggpackB_write(oggpack_buffer *b,unsigned long value,int bits){
     b->ptr=b->buffer+b->endbyte;
   }
 
+  ptr=b->buffer+b->endbyte;
   value=(value&mask[bits])<<(32-bits);
   bits+=b->endbit;
 
-  b->ptr[0]|=value>>(24+b->endbit);
+  ptr[0]|=value>>(24+b->endbit);
 
   if(bits>=8){
-    b->ptr[1]=(unsigned char)(value>>(16+b->endbit));
+    ptr[1]=(unsigned char)(value>>(16+b->endbit));
     if(bits>=16){
-      b->ptr[2]=(unsigned char)(value>>(8+b->endbit));
+      ptr[2]=(unsigned char)(value>>(8+b->endbit));
       if(bits>=24){
-        b->ptr[3]=(unsigned char)(value>>(b->endbit));
+        ptr[3]=(unsigned char)(value>>(b->endbit));
         if(bits>=32){
           if(b->endbit)
-            b->ptr[4]=(unsigned char)(value<<(8-b->endbit));
+            ptr[4]=(unsigned char)(value<<(8-b->endbit));
           else
-            b->ptr[4]=0;
+            ptr[4]=0;
         }
       }
     }
@@ -179,7 +193,7 @@ void oggpackB_writealign(oggpack_buffer *b){
 }
 
 static void oggpack_writecopy_helper(oggpack_buffer *b,
-                                     void *source,
+                                     void *OGG_SIZED_BY((bits+7)/8) source,
                                      long bits,
                                      void (*w)(oggpack_buffer *,
                                                unsigned long,
@@ -189,17 +203,19 @@ static void oggpack_writecopy_helper(oggpack_buffer *b,
 
   long bytes=bits/8;
   long pbytes=(b->endbit+bits)/8;
-  bits-=bytes*8;
+  long tail=bits-bytes*8;
 
   /* expand storage up-front */
   if(b->endbyte+pbytes>=b->storage){
     void *ret;
+    long storage;
     if(!b->ptr) goto err;
     if(b->storage>b->endbyte+pbytes+BUFFER_INCREMENT) goto err;
-    b->storage=b->endbyte+pbytes+BUFFER_INCREMENT;
-    ret=_ogg_realloc(b->buffer,b->storage);
+    storage=b->endbyte+pbytes+BUFFER_INCREMENT;
+    ret=_ogg_realloc(b->buffer,storage);
     if(!ret) goto err;
     b->buffer=ret;
+    b->storage=storage;
     b->ptr=b->buffer+b->endbyte;
   }
 
@@ -211,29 +227,31 @@ static void oggpack_writecopy_helper(oggpack_buffer *b,
       w(b,(unsigned long)(ptr[i]),8);
   }else{
     /* aligned block copy */
-    memmove(b->ptr,source,bytes);
+    memmove(b->buffer+b->endbyte,source,bytes);
     b->ptr+=bytes;
     b->endbyte+=bytes;
-    *b->ptr=0;
+    b->buffer[b->endbyte]=0;
   }
 
   /* copy trailing bits */
-  if(bits){
+  if(tail){
     if(msb)
-      w(b,(unsigned long)(ptr[bytes]>>(8-bits)),bits);
+      w(b,(unsigned long)(ptr[bytes]>>(8-tail)),tail);
     else
-      w(b,(unsigned long)(ptr[bytes]),bits);
+      w(b,(unsigned long)(ptr[bytes]),tail);
   }
   return;
  err:
   oggpack_writeclear(b);
 }
 
-void oggpack_writecopy(oggpack_buffer *b,void *source,long bits){
+void oggpack_writecopy(oggpack_buffer *b,void *OGG_SIZED_BY((bits+7)/8) source,
+                       long bits){
   oggpack_writecopy_helper(b,source,bits,oggpack_write,0);
 }
 
-void oggpackB_writecopy(oggpack_buffer *b,void *source,long bits){
+void oggpackB_writecopy(oggpack_buffer *b,void *OGG_SIZED_BY((bits+7)/8) source,
+                        long bits){
   oggpack_writecopy_helper(b,source,bits,oggpackB_write,1);
 }
 
@@ -257,18 +275,22 @@ void oggpackB_writeclear(oggpack_buffer *b){
   oggpack_writeclear(b);
 }
 
-void oggpack_readinit(oggpack_buffer *b,unsigned char *buf,int bytes){
+void oggpack_readinit(oggpack_buffer *b,unsigned char *OGG_COUNTED_BY(bytes) buf,
+                      int bytes){
   memset(b,0,sizeof(*b));
-  b->buffer=b->ptr=buf;
+  b->buffer=buf;
   b->storage=bytes;
+  b->ptr=b->buffer;
 }
 
-void oggpackB_readinit(oggpack_buffer *b,unsigned char *buf,int bytes){
+void oggpackB_readinit(oggpack_buffer *b,unsigned char *OGG_COUNTED_BY(bytes) buf,
+                       int bytes){
   oggpack_readinit(b,buf,bytes);
 }
 
 /* Read in bits without advancing the bitptr; bits <= 32 */
 long oggpack_look(oggpack_buffer *b,int bits){
+  unsigned char *ptr;
   unsigned long ret;
   unsigned long m;
 
@@ -284,15 +306,16 @@ long oggpack_look(oggpack_buffer *b,int bits){
     else if(!bits)return(0L);
   }
 
-  ret=b->ptr[0]>>b->endbit;
+  ptr=b->buffer+b->endbyte;
+  ret=ptr[0]>>b->endbit;
   if(bits>8){
-    ret|=(unsigned long)b->ptr[1]<<(8-b->endbit);
+    ret|=(unsigned long)ptr[1]<<(8-b->endbit);
     if(bits>16){
-      ret|=(unsigned long)b->ptr[2]<<(16-b->endbit);
+      ret|=(unsigned long)ptr[2]<<(16-b->endbit);
       if(bits>24){
-        ret|=(unsigned long)b->ptr[3]<<(24-b->endbit);
+        ret|=(unsigned long)ptr[3]<<(24-b->endbit);
         if(bits>32 && b->endbit)
-          ret|=(unsigned long)b->ptr[4]<<(32-b->endbit);
+          ret|=(unsigned long)ptr[4]<<(32-b->endbit);
       }
     }
   }
@@ -301,6 +324,7 @@ long oggpack_look(oggpack_buffer *b,int bits){
 
 /* Read in bits without advancing the bitptr; bits <= 32 */
 long oggpackB_look(oggpack_buffer *b,int bits){
+  unsigned char *ptr;
   unsigned long ret;
   int m=32-bits;
 
@@ -315,15 +339,16 @@ long oggpackB_look(oggpack_buffer *b,int bits){
     else if(!bits)return(0L);
   }
 
-  ret=(unsigned long)b->ptr[0]<<(24+b->endbit);
+  ptr=b->buffer+b->endbyte;
+  ret=(unsigned long)ptr[0]<<(24+b->endbit);
   if(bits>8){
-    ret|=(unsigned long)b->ptr[1]<<(16+b->endbit);
+    ret|=(unsigned long)ptr[1]<<(16+b->endbit);
     if(bits>16){
-      ret|=(unsigned long)b->ptr[2]<<(8+b->endbit);
+      ret|=(unsigned long)ptr[2]<<(8+b->endbit);
       if(bits>24){
-        ret|=(unsigned long)b->ptr[3]<<(b->endbit);
+        ret|=(unsigned long)ptr[3]<<(b->endbit);
         if(bits>32 && b->endbit)
-          ret|=b->ptr[4]>>(8-b->endbit);
+          ret|=ptr[4]>>(8-b->endbit);
       }
     }
   }
@@ -332,12 +357,12 @@ long oggpackB_look(oggpack_buffer *b,int bits){
 
 long oggpack_look1(oggpack_buffer *b){
   if(b->endbyte>=b->storage)return(-1);
-  return((b->ptr[0]>>b->endbit)&1);
+  return((b->buffer[b->endbyte]>>b->endbit)&1);
 }
 
 long oggpackB_look1(oggpack_buffer *b){
   if(b->endbyte>=b->storage)return(-1);
-  return((b->ptr[0]>>(7-b->endbit))&1);
+  return((b->buffer[b->endbyte]>>(7-b->endbit))&1);
 }
 
 void oggpack_adv(oggpack_buffer *b,int bits){
@@ -374,6 +399,7 @@ void oggpackB_adv1(oggpack_buffer *b){
 
 /* bits <= 32 */
 long oggpack_read(oggpack_buffer *b,int bits){
+  unsigned char *ptr;
   long ret;
   unsigned long m;
 
@@ -389,15 +415,16 @@ long oggpack_read(oggpack_buffer *b,int bits){
     else if(!bits)return(0L);
   }
 
-  ret=b->ptr[0]>>b->endbit;
+  ptr=b->buffer+b->endbyte;
+  ret=ptr[0]>>b->endbit;
   if(bits>8){
-    ret|=(unsigned long)b->ptr[1]<<(8-b->endbit);
+    ret|=(unsigned long)ptr[1]<<(8-b->endbit);
     if(bits>16){
-      ret|=(unsigned long)b->ptr[2]<<(16-b->endbit);
+      ret|=(unsigned long)ptr[2]<<(16-b->endbit);
       if(bits>24){
-        ret|=(unsigned long)b->ptr[3]<<(24-b->endbit);
+        ret|=(unsigned long)ptr[3]<<(24-b->endbit);
         if(bits>32 && b->endbit){
-          ret|=(unsigned long)b->ptr[4]<<(32-b->endbit);
+          ret|=(unsigned long)ptr[4]<<(32-b->endbit);
         }
       }
     }
@@ -418,6 +445,7 @@ long oggpack_read(oggpack_buffer *b,int bits){
 
 /* bits <= 32 */
 long oggpackB_read(oggpack_buffer *b,int bits){
+  unsigned char *ptr;
   long ret;
   long m=32-bits;
 
@@ -432,15 +460,16 @@ long oggpackB_read(oggpack_buffer *b,int bits){
     else if(!bits)return(0L);
   }
 
-  ret=(unsigned long)b->ptr[0]<<(24+b->endbit);
+  ptr=b->buffer+b->endbyte;
+  ret=(unsigned long)ptr[0]<<(24+b->endbit);
   if(bits>8){
-    ret|=(unsigned long)b->ptr[1]<<(16+b->endbit);
+    ret|=(unsigned long)ptr[1]<<(16+b->endbit);
     if(bits>16){
-      ret|=(unsigned long)b->ptr[2]<<(8+b->endbit);
+      ret|=(unsigned long)ptr[2]<<(8+b->endbit);
       if(bits>24){
-        ret|=(unsigned long)b->ptr[3]<<(b->endbit);
+        ret|=(unsigned long)ptr[3]<<(b->endbit);
         if(bits>32 && b->endbit)
-          ret|=b->ptr[4]>>(8-b->endbit);
+          ret|=ptr[4]>>(8-b->endbit);
       }
     }
   }
@@ -463,7 +492,7 @@ long oggpack_read1(oggpack_buffer *b){
   long ret;
 
   if(b->endbyte >= b->storage) goto overflow;
-  ret=(b->ptr[0]>>b->endbit)&1;
+  ret=(b->buffer[b->endbyte]>>b->endbit)&1;
 
   b->endbit++;
   if(b->endbit>7){
@@ -484,7 +513,7 @@ long oggpackB_read1(oggpack_buffer *b){
   long ret;
 
   if(b->endbyte >= b->storage) goto overflow;
-  ret=(b->ptr[0]>>(7-b->endbit))&1;
+  ret=(b->buffer[b->endbyte]>>(7-b->endbit))&1;
 
   b->endbit++;
   if(b->endbit>7){
@@ -517,11 +546,11 @@ long oggpackB_bits(oggpack_buffer *b){
   return oggpack_bits(b);
 }
 
-unsigned char *oggpack_get_buffer(oggpack_buffer *b){
+unsigned char *OGG_UNSAFE_INDEXABLE oggpack_get_buffer(oggpack_buffer *b){
   return(b->buffer);
 }
 
-unsigned char *oggpackB_get_buffer(oggpack_buffer *b){
+unsigned char *OGG_UNSAFE_INDEXABLE oggpackB_get_buffer(oggpack_buffer *b){
   return oggpack_get_buffer(b);
 }
 
@@ -530,6 +559,15 @@ unsigned char *oggpackB_get_buffer(oggpack_buffer *b){
 
 #ifdef _V_SELFTEST
 #include <stdio.h>
+
+#ifdef OGG_BOUNDS_SAFETY
+#include <ptrcheck.h>
+/* oggpack_get_buffer() carries no bounds; take them from oggpack_bytes() */
+#define TEST_BUFFER(get,b) \
+  __unsafe_forge_bidi_indexable(unsigned char *,get(b),oggpack_bytes(b))
+#else
+#define TEST_BUFFER(get,b) get(b)
+#endif
 
 static int ilog(unsigned int v){
   int ret=0;
@@ -548,14 +586,15 @@ void report(char *in){
   exit(1);
 }
 
-void cliptest(unsigned long *b,int vals,int bits,int *comp,int compsize){
+void cliptest(unsigned long *OGG_COUNTED_BY(vals) b,int vals,int bits,
+              int *OGG_COUNTED_BY(compsize) comp,int compsize){
   long bytes,i;
   unsigned char *buffer;
 
   oggpack_reset(&o);
   for(i=0;i<vals;i++)
     oggpack_write(&o,b[i],bits?bits:ilog(b[i]));
-  buffer=oggpack_get_buffer(&o);
+  buffer=TEST_BUFFER(oggpack_get_buffer,&o);
   bytes=oggpack_bytes(&o);
   if(bytes!=compsize)report("wrong number of bytes!\n");
   for(i=0;i<bytes;i++)if(buffer[i]!=comp[i]){
@@ -583,14 +622,15 @@ void cliptest(unsigned long *b,int vals,int bits,int *comp,int compsize){
   if(oggpack_bytes(&r)!=bytes)report("leftover bytes after read!\n");
 }
 
-void cliptestB(unsigned long *b,int vals,int bits,int *comp,int compsize){
+void cliptestB(unsigned long *OGG_COUNTED_BY(vals) b,int vals,int bits,
+               int *OGG_COUNTED_BY(compsize) comp,int compsize){
   long bytes,i;
   unsigned char *buffer;
 
   oggpackB_reset(&o);
   for(i=0;i<vals;i++)
     oggpackB_write(&o,b[i],bits?bits:ilog(b[i]));
-  buffer=oggpackB_get_buffer(&o);
+  buffer=TEST_BUFFER(oggpackB_get_buffer,&o);
   bytes=oggpackB_bytes(&o);
   if(bytes!=compsize)report("wrong number of bytes!\n");
   for(i=0;i<bytes;i++)if(buffer[i]!=comp[i]){
@@ -633,14 +673,14 @@ void copytest(int prefill, int copy){
 
   for(i=0;i<(prefill+copy+7)/8;i++)
     oggpack_write(&source_write,(i^0x5a)&0xff,8);
-  source=oggpack_get_buffer(&source_write);
+  source=TEST_BUFFER(oggpack_get_buffer,&source_write);
   source_bytes=oggpack_bytes(&source_write);
 
   /* prefill */
   oggpack_writecopy(&dest_write,source,prefill);
 
   /* check buffers; verify end byte masking */
-  dest=oggpack_get_buffer(&dest_write);
+  dest=TEST_BUFFER(oggpack_get_buffer,&dest_write);
   dest_bytes=oggpack_bytes(&dest_write);
   if(dest_bytes!=(prefill+7)/8){
     fprintf(stderr,"wrong number of bytes after prefill! %ld!=%d\n",dest_bytes,(prefill+7)/8);
@@ -668,7 +708,7 @@ void copytest(int prefill, int copy){
   oggpack_writecopy(&dest_write,source,copy);
 
   /* check buffers; verify end byte masking */
-  dest=oggpack_get_buffer(&dest_write);
+  dest=TEST_BUFFER(oggpack_get_buffer,&dest_write);
   dest_bytes=oggpack_bytes(&dest_write);
   if(dest_bytes!=(copy+prefill+7)/8){
     fprintf(stderr,"wrong number of bytes after prefill+copy! %ld!=%d\n",dest_bytes,(copy+prefill+7)/8);
@@ -724,14 +764,14 @@ void copytestB(int prefill, int copy){
 
   for(i=0;i<(prefill+copy+7)/8;i++)
     oggpackB_write(&source_write,(i^0x5a)&0xff,8);
-  source=oggpackB_get_buffer(&source_write);
+  source=TEST_BUFFER(oggpackB_get_buffer,&source_write);
   source_bytes=oggpackB_bytes(&source_write);
 
   /* prefill */
   oggpackB_writecopy(&dest_write,source,prefill);
 
   /* check buffers; verify end byte masking */
-  dest=oggpackB_get_buffer(&dest_write);
+  dest=TEST_BUFFER(oggpackB_get_buffer,&dest_write);
   dest_bytes=oggpackB_bytes(&dest_write);
   if(dest_bytes!=(prefill+7)/8){
     fprintf(stderr,"wrong number of bytes after prefill! %ld!=%d\n",dest_bytes,(prefill+7)/8);
@@ -759,7 +799,7 @@ void copytestB(int prefill, int copy){
   oggpackB_writecopy(&dest_write,source,copy);
 
   /* check buffers; verify end byte masking */
-  dest=oggpackB_get_buffer(&dest_write);
+  dest=TEST_BUFFER(oggpackB_get_buffer,&dest_write);
   dest_bytes=oggpackB_bytes(&dest_write);
   if(dest_bytes!=(copy+prefill+7)/8){
     fprintf(stderr,"wrong number of bytes after prefill+copy! %ld!=%d\n",dest_bytes,(copy+prefill+7)/8);
@@ -885,7 +925,7 @@ int main(void){
   oggpack_reset(&o);
   for(i=0;i<test2size;i++)
     oggpack_write(&o,large[i],32);
-  buffer=oggpack_get_buffer(&o);
+  buffer=TEST_BUFFER(oggpack_get_buffer,&o);
   bytes=oggpack_bytes(&o);
   oggpack_readinit(&r,buffer,bytes);
   for(i=0;i<test2size;i++){
@@ -995,7 +1035,7 @@ int main(void){
   oggpackB_reset(&o);
   for(i=0;i<test2size;i++)
     oggpackB_write(&o,large[i],32);
-  buffer=oggpackB_get_buffer(&o);
+  buffer=TEST_BUFFER(oggpackB_get_buffer,&o);
   bytes=oggpackB_bytes(&o);
   oggpackB_readinit(&r,buffer,bytes);
   for(i=0;i<test2size;i++){

@@ -52,16 +52,18 @@ extern "C" {
 #endif
 #ifdef OGG_BOUNDS_SAFETY
 #  define OGG_COUNTED_BY(n) __attribute__((__counted_by__(n)))
+#  define OGG_COUNTED_BY_OR_NULL(n) __attribute__((__counted_by_or_null__(n)))
 #  define OGG_SIZED_BY(n) __attribute__((__sized_by__(n)))
 #  define OGG_UNSAFE_INDEXABLE __attribute__((__unsafe_indexable__))
 #else
 #  define OGG_COUNTED_BY(n)
+#  define OGG_COUNTED_BY_OR_NULL(n)
 #  define OGG_SIZED_BY(n)
 #  define OGG_UNSAFE_INDEXABLE
 #endif
 
 typedef struct {
-  void *iov_base;
+  void *OGG_SIZED_BY(iov_len) iov_base;
   size_t iov_len;
 } ogg_iovec_t;
 
@@ -77,9 +79,9 @@ typedef struct {
 /* ogg_page is used to encapsulate the data in one Ogg bitstream page *****/
 
 typedef struct {
-  unsigned char *header;
+  unsigned char *OGG_COUNTED_BY(header_len) header;
   long header_len;
-  unsigned char *body;
+  unsigned char *OGG_COUNTED_BY(body_len) body;
   long body_len;
 } ogg_page;
 
@@ -87,14 +89,14 @@ typedef struct {
    Ogg bitstream **********************************************************/
 
 typedef struct {
-  unsigned char   *body_data;    /* bytes from packet bodies */
+  unsigned char   *OGG_COUNTED_BY(body_storage) body_data; /* bytes from packet bodies */
   long    body_storage;          /* storage elements allocated */
   long    body_fill;             /* elements stored; fill mark */
   long    body_returned;         /* elements of fill returned */
 
 
-  int     *lacing_vals;      /* The values that will go to the segment table */
-  ogg_int64_t *granule_vals; /* granulepos values for headers. Not compact
+  int     *OGG_COUNTED_BY(lacing_storage) lacing_vals; /* The values that will go to the segment table */
+  ogg_int64_t *OGG_COUNTED_BY(lacing_storage) granule_vals; /* granulepos values for headers. Not compact
                                 this way, but it is simple coupled to the
                                 lacing fifo */
   long    lacing_storage;
@@ -124,7 +126,7 @@ typedef struct {
    to a single raw Ogg/Vorbis packet *************************************/
 
 typedef struct {
-  unsigned char *packet;
+  unsigned char *OGG_COUNTED_BY(bytes) packet;
   long  bytes;
   long  b_o_s;
   long  e_o_s;
@@ -139,7 +141,7 @@ typedef struct {
 } ogg_packet;
 
 typedef struct {
-  unsigned char *data;
+  unsigned char *OGG_COUNTED_BY(storage) data;
   int storage;
   int fill;
   int returned;
@@ -202,7 +204,8 @@ extern unsigned char *OGG_UNSAFE_INDEXABLE oggpackB_get_buffer(oggpack_buffer *b
 /* Ogg BITSTREAM PRIMITIVES: encoding **************************/
 
 extern int      ogg_stream_packetin(ogg_stream_state *os, ogg_packet *op);
-extern int      ogg_stream_iovecin(ogg_stream_state *os, ogg_iovec_t *iov,
+extern int      ogg_stream_iovecin(ogg_stream_state *os,
+                                   ogg_iovec_t *OGG_COUNTED_BY_OR_NULL(count) iov,
                                    int count, long e_o_s, ogg_int64_t granulepos);
 extern int      ogg_stream_pageout(ogg_stream_state *os, ogg_page *og);
 extern int      ogg_stream_pageout_fill(ogg_stream_state *os, ogg_page *og, int nfill);
@@ -217,7 +220,7 @@ extern int      ogg_sync_reset(ogg_sync_state *oy);
 extern int      ogg_sync_destroy(ogg_sync_state *oy);
 extern int      ogg_sync_check(ogg_sync_state *oy);
 
-extern char    *ogg_sync_buffer(ogg_sync_state *oy, long size);
+extern char    *OGG_COUNTED_BY_OR_NULL(size) ogg_sync_buffer(ogg_sync_state *oy, long size);
 extern int      ogg_sync_wrote(ogg_sync_state *oy, long bytes);
 extern long     ogg_sync_pageseek(ogg_sync_state *oy,ogg_page *og);
 extern int      ogg_sync_pageout(ogg_sync_state *oy, ogg_page *og);

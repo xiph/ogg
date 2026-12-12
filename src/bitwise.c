@@ -192,10 +192,10 @@ static void oggpack_writecopy_helper(oggpack_buffer *b,
   bits-=bytes*8;
 
   /* expand storage up-front */
-  if(b->endbyte+pbytes>=b->storage){
+  if(pbytes>=b->storage-b->endbyte){
     void *ret;
     if(!b->ptr) goto err;
-    if(b->storage>b->endbyte+pbytes+BUFFER_INCREMENT) goto err;
+    if(pbytes>LONG_MAX-BUFFER_INCREMENT-b->endbyte) goto err;
     b->storage=b->endbyte+pbytes+BUFFER_INCREMENT;
     ret=_ogg_realloc(b->buffer,b->storage);
     if(!ret) goto err;
@@ -205,7 +205,7 @@ static void oggpack_writecopy_helper(oggpack_buffer *b,
 
   /* copy whole octets */
   if(b->endbit){
-    int i;
+   long i;
     /* unaligned copy.  Do it the hard way. */
     for(i=0;i<bytes;i++)
       w(b,(unsigned long)(ptr[i]),8);
@@ -424,7 +424,7 @@ long oggpackB_read(oggpack_buffer *b,int bits){
   if(m<0 || m>32) goto err;
   bits+=b->endbit;
 
-  if(b->endbyte+4>=b->storage){
+  if(b->endbyte>=b->storage-4){
     /* not the main path */
     if(b->endbyte > b->storage-((bits+7)>>3)) goto overflow;
     /* special case to avoid reading b->ptr[0], which might be past the end of

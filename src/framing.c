@@ -181,6 +181,24 @@ int ogg_stream_destroy(ogg_stream_state *os){
 /* Helpers for ogg_stream_encode; this keeps the structure and
    what's happening fairly clear */
 
+/* Grow a buffer geometrically (by at least half its current size)
+   instead of by a fixed additive increment. Additive growth makes
+   buffering a packet that spans many pages -- or many packets before
+   a flush -- quadratic in realloc copying whenever the allocator
+   cannot extend the block in place, which is the normal case for
+   interleaved logical streams in a multiplexed file: each page then
+   copies the whole packet buffered so far. Geometric growth bounds
+   total copying to a constant multiple of the final size, at the
+   cost of at most 50% spare capacity. 'minimum' is the size the
+   caller requires (already overflow-checked); the result is never
+   smaller than it. */
+static long _ogg_geometric_growth(long storage,long minimum){
+  long grown;
+  if(storage>LONG_MAX-storage/2)return minimum;
+  grown=storage+storage/2;
+  return grown>minimum?grown:minimum;
+}
+
 static int _os_body_expand(ogg_stream_state *os,long needed){
   if(os->body_storage-needed<=os->body_fill){
     long body_storage;
@@ -191,6 +209,7 @@ static int _os_body_expand(ogg_stream_state *os,long needed){
     }
     body_storage=os->body_storage+needed;
     if(body_storage<LONG_MAX-1024)body_storage+=1024;
+    body_storage=_ogg_geometric_growth(os->body_storage,body_storage);
     ret=_ogg_realloc(os->body_data,body_storage*sizeof(*os->body_data));
     if(!ret){
       ogg_stream_clear(os);
@@ -212,6 +231,12 @@ static int _os_lacing_expand(ogg_stream_state *os,long needed){
     }
     lacing_storage=os->lacing_storage+needed;
     if(lacing_storage<LONG_MAX-32)lacing_storage+=32;
+    lacing_storage=_ogg_geometric_growth(os->lacing_storage,lacing_storage);
+    /* the byte sizes below must not wrap (32-bit long) */
+    if(lacing_storage>LONG_MAX/(long)sizeof(*os->granule_vals)){
+      ogg_stream_clear(os);
+      return -1;
+    }
     ret=_ogg_realloc(os->lacing_vals,lacing_storage*sizeof(*os->lacing_vals));
     if(!ret){
       ogg_stream_clear(os);
@@ -606,6 +631,13 @@ char *ogg_sync_buffer(ogg_sync_state *oy, long size){
       return NULL;
     }
     newsize=size+oy->fill+4096; /* an extra page to be nice */
+    /* grow geometrically so repeated small reads into a buffer that
+       is not draining (e.g. resync over a large claimed page) do not
+       copy the whole buffer on every read */
+    if(oy->storage<=INT_MAX-oy->storage/2){
+      long grown=(long)oy->storage+oy->storage/2;
+      if(grown>newsize)newsize=grown;
+    }
     if(oy->data)
       ret=_ogg_realloc(oy->data,newsize);
     else
@@ -2128,6 +2160,59 @@ int main(void){
       }
     }
   }
+
+  /* A packet spanning many pages must decode intact, and the spare
+     capacity left by geometric buffer growth must stay bounded. */
+  {
+    ogg_stream_state os;
+    ogg_packet op;
+    unsigned char header[282];
+    unsigned char *body=_ogg_malloc(255*255);
+    int page;
+    fprintf(stderr,"Testing many-page packet... ");
+    if(!body)error();
+    memset(body,0x5a,255*255);
+    ogg_stream_init(&os,0x04030201);
+    for(page=0;page<300;page++){
+      ogg_page og;
+      memset(header,0,sizeof(header));
+      memcpy(header,"OggS",4);
+      header[5]=(page==0?0x02:0x01);
+      header[14]=0x01;header[15]=0x02;header[16]=0x03;header[17]=0x04;
+      header[18]=(unsigned char)page;
+      header[19]=(unsigned char)(page>>8);
+      header[26]=255;
+      memset(header+27,255,255);
+      og.header=header;og.header_len=sizeof(header);
+      og.body=body;og.body_len=255*255;
+      if(ogg_stream_pagein(&os,&og))error();
+      if(ogg_stream_packetout(&os,&op))error(); /* not complete yet */
+    }
+    {
+      ogg_page og;
+      memset(header,0,sizeof(header));
+      memcpy(header,"OggS",4);
+      header[5]=0x05; /* continued + eos */
+      header[14]=0x01;header[15]=0x02;header[16]=0x03;header[17]=0x04;
+      header[18]=(unsigned char)300;
+      header[19]=(unsigned char)(300>>8);
+      header[26]=1;
+      header[27]=10;
+      og.header=header;og.header_len=28;
+      og.body=body;og.body_len=10;
+      if(ogg_stream_pagein(&os,&og))error();
+    }
+    if(os.body_storage>2*os.body_fill)error();
+    if(os.lacing_storage>2*os.lacing_fill)error();
+    if(ogg_stream_packetout(&os,&op)!=1)error();
+    if(op.bytes!=300L*255*255+10)error();
+    if(op.packet[0]!=0x5a || op.packet[op.bytes-1]!=0x5a)error();
+    if(!op.e_o_s)error();
+    ogg_stream_clear(&os);
+    _ogg_free(body);
+    fprintf(stderr,"ok.\n");
+  }
+
   ogg_sync_clear(&oy);
   ogg_stream_clear(&os_en);
   ogg_stream_clear(&os_de);

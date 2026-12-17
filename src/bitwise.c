@@ -36,6 +36,19 @@ static const unsigned long mask[]=
 static const unsigned int mask8B[]=
 {0x00,0x80,0xc0,0xe0,0xf0,0xf8,0xfc,0xfe,0xff};
 
+/* Expand the write buffer geometrically (by at least half its
+   current size) instead of by a fixed BUFFER_INCREMENT. Additive
+   growth makes writing a large packet quadratic in realloc copying
+   whenever the allocator cannot extend the block in place.
+   'minimum' is the size the caller requires (already
+   overflow-checked); the result is never smaller than it. */
+static long oggpack_geometric_growth(long storage,long minimum){
+  long grown;
+  if(storage>LONG_MAX-storage/2)return minimum;
+  grown=storage+storage/2;
+  return grown>minimum?grown:minimum;
+}
+
 void oggpack_writeinit(oggpack_buffer *b){
   memset(b,0,sizeof(*b));
   b->ptr=b->buffer=_ogg_malloc(BUFFER_INCREMENT);
@@ -87,10 +100,14 @@ void oggpack_write(oggpack_buffer *b,unsigned long value,int bits){
     void *ret;
     if(!b->ptr)return;
     if(b->storage>LONG_MAX-BUFFER_INCREMENT) goto err;
-    ret=_ogg_realloc(b->buffer,b->storage+BUFFER_INCREMENT);
-    if(!ret) goto err;
-    b->buffer=ret;
-    b->storage+=BUFFER_INCREMENT;
+    {
+      long storage=oggpack_geometric_growth(b->storage,
+                                            b->storage+BUFFER_INCREMENT);
+      ret=_ogg_realloc(b->buffer,storage);
+      if(!ret) goto err;
+      b->buffer=ret;
+      b->storage=storage;
+    }
     b->ptr=b->buffer+b->endbyte;
   }
 
@@ -130,10 +147,14 @@ void oggpackB_write(oggpack_buffer *b,unsigned long value,int bits){
     void *ret;
     if(!b->ptr)return;
     if(b->storage>LONG_MAX-BUFFER_INCREMENT) goto err;
-    ret=_ogg_realloc(b->buffer,b->storage+BUFFER_INCREMENT);
-    if(!ret) goto err;
-    b->buffer=ret;
-    b->storage+=BUFFER_INCREMENT;
+    {
+      long storage=oggpack_geometric_growth(b->storage,
+                                            b->storage+BUFFER_INCREMENT);
+      ret=_ogg_realloc(b->buffer,storage);
+      if(!ret) goto err;
+      b->buffer=ret;
+      b->storage=storage;
+    }
     b->ptr=b->buffer+b->endbyte;
   }
 
@@ -195,11 +216,15 @@ static void oggpack_writecopy_helper(oggpack_buffer *b,
   if(b->endbyte+pbytes>=b->storage){
     void *ret;
     if(!b->ptr) goto err;
-    if(b->storage>b->endbyte+pbytes+BUFFER_INCREMENT) goto err;
-    b->storage=b->endbyte+pbytes+BUFFER_INCREMENT;
-    ret=_ogg_realloc(b->buffer,b->storage);
-    if(!ret) goto err;
-    b->buffer=ret;
+    if(bytes<0 || pbytes>LONG_MAX-BUFFER_INCREMENT-b->endbyte) goto err;
+    {
+      long storage=oggpack_geometric_growth(b->storage,
+                                            b->endbyte+pbytes+BUFFER_INCREMENT);
+      ret=_ogg_realloc(b->buffer,storage);
+      if(!ret) goto err;
+      b->buffer=ret;
+      b->storage=storage;
+    }
     b->ptr=b->buffer+b->endbyte;
   }
 

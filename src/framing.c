@@ -25,6 +25,7 @@
 
 #include <stdlib.h>
 #include <limits.h>
+#include <stdint.h>
 #include <string.h>
 #include <ogg/ogg.h>
 
@@ -182,7 +183,11 @@ int ogg_stream_destroy(ogg_stream_state *os){
    what's happening fairly clear */
 
 static int _os_body_expand(ogg_stream_state *os,long needed){
-  if(os->body_storage-needed<=os->body_fill){
+  if(needed<0){
+    ogg_stream_clear(os);
+    return -1;
+  }
+  if(os->body_storage-os->body_fill<=needed){
     long body_storage;
     void *ret;
     if(os->body_storage>LONG_MAX-needed){
@@ -191,7 +196,11 @@ static int _os_body_expand(ogg_stream_state *os,long needed){
     }
     body_storage=os->body_storage+needed;
     if(body_storage<LONG_MAX-1024)body_storage+=1024;
-    ret=_ogg_realloc(os->body_data,body_storage*sizeof(*os->body_data));
+    if((size_t)body_storage>SIZE_MAX/sizeof(*os->body_data)){
+      ogg_stream_clear(os);
+      return -1;
+    }
+    ret=_ogg_realloc(os->body_data,(size_t)body_storage*sizeof(*os->body_data));
     if(!ret){
       ogg_stream_clear(os);
       return -1;
@@ -203,7 +212,11 @@ static int _os_body_expand(ogg_stream_state *os,long needed){
 }
 
 static int _os_lacing_expand(ogg_stream_state *os,long needed){
-  if(os->lacing_storage-needed<=os->lacing_fill){
+  if(needed<0){
+    ogg_stream_clear(os);
+    return -1;
+  }
+  if(os->lacing_storage-os->lacing_fill<=needed){
     long lacing_storage;
     void *ret;
     if(os->lacing_storage>LONG_MAX-needed){
@@ -212,13 +225,18 @@ static int _os_lacing_expand(ogg_stream_state *os,long needed){
     }
     lacing_storage=os->lacing_storage+needed;
     if(lacing_storage<LONG_MAX-32)lacing_storage+=32;
-    ret=_ogg_realloc(os->lacing_vals,lacing_storage*sizeof(*os->lacing_vals));
+    if((size_t)lacing_storage>SIZE_MAX/sizeof(*os->lacing_vals) ||
+       (size_t)lacing_storage>SIZE_MAX/sizeof(*os->granule_vals)){
+      ogg_stream_clear(os);
+      return -1;
+    }
+    ret=_ogg_realloc(os->lacing_vals,(size_t)lacing_storage*sizeof(*os->lacing_vals));
     if(!ret){
       ogg_stream_clear(os);
       return -1;
     }
     os->lacing_vals=ret;
-    ret=_ogg_realloc(os->granule_vals,lacing_storage*
+    ret=_ogg_realloc(os->granule_vals,(size_t)lacing_storage*
                      sizeof(*os->granule_vals));
     if(!ret){
       ogg_stream_clear(os);
@@ -311,8 +329,10 @@ int ogg_stream_iovecin(ogg_stream_state *os, ogg_iovec_t *iov, int count,
      future */
 
   for (i = 0; i < count; ++i) {
-    memcpy(os->body_data+os->body_fill, iov[i].iov_base, iov[i].iov_len);
-    os->body_fill += (long)iov[i].iov_len;
+    if (iov[i].iov_len > 0) {
+      memcpy(os->body_data+os->body_fill, iov[i].iov_base, iov[i].iov_len);
+      os->body_fill += (long)iov[i].iov_len;
+    }
   }
 
   /* Store lacing vals for this packet */
@@ -587,6 +607,7 @@ int ogg_sync_check(ogg_sync_state *oy){
 
 char *ogg_sync_buffer(ogg_sync_state *oy, long size){
   if(ogg_sync_check(oy)) return NULL;
+  if(size<0) return NULL;
 
   /* first, clear out any space that has been previously returned */
   if(oy->returned){
@@ -624,7 +645,7 @@ char *ogg_sync_buffer(ogg_sync_state *oy, long size){
 
 int ogg_sync_wrote(ogg_sync_state *oy, long bytes){
   if(ogg_sync_check(oy))return -1;
-  if(oy->fill+bytes>oy->storage)return -1;
+  if(bytes<0 || bytes>oy->storage-oy->fill)return -1;
   oy->fill+=bytes;
   return(0);
 }

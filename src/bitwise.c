@@ -126,6 +126,7 @@ void oggpack_write(oggpack_buffer *b,unsigned long value,int bits){
 /* Takes only up to 32 bits. */
 void oggpackB_write(oggpack_buffer *b,unsigned long value,int bits){
   if(bits<0 || bits>32) goto err;
+  if(bits==0) return;
   if(b->endbyte>=b->storage-4){
     void *ret;
     if(!b->ptr)return;
@@ -186,18 +187,23 @@ static void oggpack_writecopy_helper(oggpack_buffer *b,
                                                int),
                                      int msb){
   unsigned char *ptr=(unsigned char *)source;
+  long bytes;
+  long pbytes;
 
-  long bytes=bits/8;
-  long pbytes=(b->endbit+bits)/8;
+  if(!b->ptr) return;
+  if(bits<0) goto err;
+  if(bits==0) return;
+
+  bytes=bits/8;
   bits-=bytes*8;
+  pbytes=bytes+(b->endbit+bits)/8;
 
   /* expand storage up-front */
-  if(b->endbyte+pbytes>=b->storage){
+  if(pbytes>=b->storage-b->endbyte){
     void *ret;
-    if(!b->ptr) goto err;
-    if(b->storage>b->endbyte+pbytes+BUFFER_INCREMENT) goto err;
+    if(pbytes>LONG_MAX-b->endbyte-BUFFER_INCREMENT) goto err;
     b->storage=b->endbyte+pbytes+BUFFER_INCREMENT;
-    ret=_ogg_realloc(b->buffer,b->storage);
+    ret=_ogg_realloc(b->buffer,(size_t)b->storage);
     if(!ret) goto err;
     b->buffer=ret;
     b->ptr=b->buffer+b->endbyte;
@@ -205,15 +211,17 @@ static void oggpack_writecopy_helper(oggpack_buffer *b,
 
   /* copy whole octets */
   if(b->endbit){
-    int i;
+    long i;
     /* unaligned copy.  Do it the hard way. */
     for(i=0;i<bytes;i++)
       w(b,(unsigned long)(ptr[i]),8);
   }else{
     /* aligned block copy */
-    memmove(b->ptr,source,bytes);
-    b->ptr+=bytes;
-    b->endbyte+=bytes;
+    if(bytes>0){
+      memmove(b->ptr,source,(size_t)bytes);
+      b->ptr+=bytes;
+      b->endbyte+=bytes;
+    }
     *b->ptr=0;
   }
 

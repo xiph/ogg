@@ -59,8 +59,11 @@ int oggpackB_writecheck(oggpack_buffer *b){
 }
 
 void oggpack_writetrunc(oggpack_buffer *b,long bits){
-  long bytes=bits>>3;
   if(b->ptr){
+    long bytes;
+    if(bits<0) return;
+    bytes=bits>>3;
+    if(bytes>=b->storage) return;
     bits-=bytes*8;
     b->ptr=b->buffer+bytes;
     b->endbit=bits;
@@ -70,8 +73,11 @@ void oggpack_writetrunc(oggpack_buffer *b,long bits){
 }
 
 void oggpackB_writetrunc(oggpack_buffer *b,long bits){
-  long bytes=bits>>3;
   if(b->ptr){
+    long bytes;
+    if(bits<0) return;
+    bytes=bits>>3;
+    if(bytes>=b->storage) return;
     bits-=bytes*8;
     b->ptr=b->buffer+bytes;
     b->endbit=bits;

@@ -587,6 +587,7 @@ int ogg_sync_check(ogg_sync_state *oy){
 
 char *ogg_sync_buffer(ogg_sync_state *oy, long size){
   if(ogg_sync_check(oy)) return NULL;
+ if(size<0) return NULL;
 
   /* first, clear out any space that has been previously returned */
   if(oy->returned){
@@ -624,7 +625,8 @@ char *ogg_sync_buffer(ogg_sync_state *oy, long size){
 
 int ogg_sync_wrote(ogg_sync_state *oy, long bytes){
   if(ogg_sync_check(oy))return -1;
-  if(oy->fill+bytes>oy->storage)return -1;
+  if(bytes<0)return -1;
+ if(bytes>oy->storage-oy->fill)return -1;
   oy->fill+=bytes;
   return(0);
 }
